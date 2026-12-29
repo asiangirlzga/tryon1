@@ -204,9 +204,9 @@ with tab3:
     else:
         st.caption("Add ANTHROPIC_API_KEY in secrets (or the sidebar) to enable AI explanations.")
 
-@st.cache_data(ttl=6 * 3600, show_spinner=False)
-def hist_cached(sym: str, years: int):
-    return ml.fetch_history(sym, years)
+@st.cache_resource
+def hist_store() -> dict:
+    return {}
 
 
 with tab5:
@@ -214,7 +214,14 @@ with tab5:
     st.caption("यह LLM नहीं, एक छोटा gradient-boosting मॉडल है जो पिछले भाव/volume से सीखता है कि अगले N दिन में भाव ऊपर जाने की संभावना कितनी है। "
                "नतीजा walk-forward (अनदेखे दौर पर) और खर्च काटकर दिखता है। **कोई गारंटी नहीं।**")
     default = [x for x in ["NIFTY", "BANKNIFTY"] if x in set(df["symbol"])] + list(ideas["symbol"].head(8)) if not ideas.empty else list(df["symbol"].head(6))
-    pick = st.multiselect("Symbols (ज़्यादा symbols = ज़्यादा भरोसेमंद जाँच, पर धीमा)", sorted(df["symbol"]), default=list(dict.fromkeys(default))[:10])
+    all_syms = sorted(df["symbol"])
+    use_all = st.checkbox(f"✅ सभी symbols ({len(all_syms)}) इस्तेमाल करें", value=False,
+                          help="ज़्यादा symbols = ज़्यादा भरोसेमंद जाँच। पहली बार डेटा लाने में कुछ मिनट लगते हैं; दोबारा 6 घंटे तक तुरंत।")
+    if use_all:
+        pick = all_syms
+        st.caption(f"{len(pick)} symbols चुने गए। पहली बार डेटा आने में कुछ मिनट लग सकते हैं।")
+    else:
+        pick = st.multiselect("Symbols (ज़्यादा symbols = ज़्यादा भरोसेमंद जाँच, पर धीमा)", all_syms, default=list(dict.fromkeys(default))[:10])
     c1, c2, c3, c4 = st.columns(4)
     years = c1.slider("साल का इतिहास", 3, 10, 5)
     horizon = c2.select_slider("कितने दिन आगे (N)", options=[1, 3, 5, 10], value=5)
@@ -223,17 +230,16 @@ with tab5:
     synth = st.checkbox("Yahoo की जगह नकली (synthetic) डेटा से सिर्फ़ टेस्ट करें", value=False,
                         help="अगर Yahoo आपके सर्वर से ब्लॉक हो। इससे सिर्फ़ ऐप का चलना जाँचा जाता है, असली नतीजे नहीं।")
     if st.button("📥 डेटा लाओ और ट्रेन करो", type="primary", disabled=not pick):
-        hs, failed = {}, []
         prog = st.progress(0.0, text="डेटा आ रहा है…")
-        for i, sy in enumerate(pick):
-            try:
-                hs[sy] = ml.synthetic_history(1500, i) if synth else hist_cached(sy, years)
-            except RuntimeError as e:
-                failed.append(f"{sy}: {e}")
-            prog.progress((i + 1) / len(pick), text=f"{sy}")
+        if synth:
+            hs, failed = {sy: ml.synthetic_history(1500, i) for i, sy in enumerate(pick)}, []
+        else:
+            hs, failed = ml.fetch_many(pick, years, store=hist_store(),
+                                       progress=lambda d, n, s: prog.progress(d / max(n, 1), text=f"{d}/{n} {s}"))
         prog.empty()
-        for f in failed:
-            st.warning(f)
+        if failed:
+            with st.expander(f"⚠️ {len(failed)} symbols का डेटा नहीं मिला (बाकी से काम चला)"):
+                st.write("\n".join(failed[:50]))
         if not hs:
             st.error("किसी भी symbol का डेटा नहीं मिला।")
         else:

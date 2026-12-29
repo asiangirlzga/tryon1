@@ -167,3 +167,37 @@ def synthetic_history(n: int = 1800, seed: int = 0, momentum: float = 0.0) -> pd
     o = np.r_[c[0], c[:-1]] * (1 + rng.normal(0, 0.002, n))
     return pd.DataFrame({"date": pd.bdate_range("2019-01-01", periods=n), "open": o, "high": np.maximum(o, c) * 1.004,
                          "low": np.minimum(o, c) * 0.996, "close": c, "volume": rng.integers(1_000_000, 2_000_000, n).astype(float)})
+
+
+def fetch_many(symbols: list[str], years: int = 5, workers: int = 8, store: Optional[dict] = None, ttl: int = 6 * 3600,
+               progress=None, fetcher=None) -> tuple[dict, list[str]]:
+    """Parallel download. `store` is a shared dict {(sym, years): (timestamp, df)} used as a cache. Returns (histories, failures)."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    fetcher = fetcher or fetch_history
+    store = store if store is not None else {}
+    hs, failed, now = {}, [], time.time()
+    todo = []
+    for s in symbols:
+        hit = store.get((s, years))
+        if hit and now - hit[0] < ttl:
+            hs[s] = hit[1]
+        else:
+            todo.append(s)
+    done = len(hs)
+    if progress:
+        progress(done, len(symbols), "")
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+        futs = {ex.submit(fetcher, s, years): s for s in todo}
+        for fu in as_completed(futs):
+            s = futs[fu]
+            try:
+                df = fu.result()
+                hs[s] = df
+                store[(s, years)] = (time.time(), df)
+            except Exception as e:                      # one bad symbol must not stop the rest
+                failed.append(f"{s}: {e}")
+            done += 1
+            if progress:
+                progress(done, len(symbols), s)
+    return hs, failed

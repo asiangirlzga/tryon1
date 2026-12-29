@@ -47,3 +47,18 @@ def test_fetch_history_parse_and_error():
     assert len(df) == 2 and ml.yahoo_symbol("NIFTY") == "^NSEI" and ml.yahoo_symbol("tcs") == "TCS.NS"
     with pytest.raises(RuntimeError):
         ml.fetch_history("X", session=S({"chart": {"result": None}}))
+
+
+def test_fetch_many_parallel_cache_and_failures():
+    calls = []
+    def fake(sym, years):
+        calls.append(sym)
+        if sym == "BAD":
+            raise RuntimeError("blocked")
+        return ml.synthetic_history(150, hash(sym) % 100)
+    store, seen = {}, []
+    hs, failed = ml.fetch_many(["A", "B", "BAD", "C"], 5, workers=3, store=store, fetcher=fake, progress=lambda d, n, s: seen.append((d, n)))
+    assert sorted(hs) == ["A", "B", "C"] and len(failed) == 1 and "BAD" in failed[0] and seen[-1] == (4, 4)
+    n = len(calls)
+    hs2, _ = ml.fetch_many(["A", "B", "C"], 5, store=store, fetcher=fake)
+    assert len(calls) == n and sorted(hs2) == ["A", "B", "C"]      # served from cache
